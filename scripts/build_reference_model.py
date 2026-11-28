@@ -6,6 +6,8 @@ from urllib.request import urlopen
 import numpy as np
 import trimesh
 from scipy import ndimage as nd
+from scipy.interpolate import PchipInterpolator, CubicSpline
+from scipy.spatial import cKDTree
 from skimage import measure,morphology
 from PIL import Image,ImageDraw
 from trimesh.visual.material import PBRMaterial
@@ -39,12 +41,12 @@ def poly(size,pts):
 def mat(name,c,metal=.15,rough=.38,im=None):
  return PBRMaterial(name=name,baseColorFactor=[*c,255],metallicFactor=metal,roughnessFactor=rough,baseColorTexture=im)
 def mesh_volume(field,world,material,name,uv=None,budget=11000):
- sigma=(1.8,1.8,1.4) if 'ortex' in name else ((.55,.55,.15) if 'Paceline' in name else (1.35,1.35,1.0))
+ sigma=(.85,.85,.75) if 'ortex' in name else ((.55,.55,.15) if 'Paceline' in name else (1.35,1.35,1.0))
  field=nd.gaussian_filter(field.astype('f'),sigma)
  vv,ff,_,_=measure.marching_cubes(field,0,allow_degenerate=False)
  m=trimesh.Trimesh(vertices=world(vv),faces=ff,process=True)
  if m.volume<0:m.invert()
- trimesh.smoothing.filter_taubin(m,iterations=12)
+ trimesh.smoothing.filter_taubin(m,iterations=6 if 'ortex' in name else 12)
  if len(m.faces)>budget:m=m.simplify_quadric_decimation(face_count=budget)
  if uv is not None:m.visual=trimesh.visual.TextureVisuals(uv=uv(m.vertices),material=material)
  else:m.visual=trimesh.visual.TextureVisuals(material=material)
@@ -63,35 +65,91 @@ def texture(im,mask):
  rgb=np.asarray(im.convert('RGB'));nearest=nd.distance_transform_edt(~mask,return_distances=False,return_indices=True)
  return Image.fromarray(rgb[tuple(nearest)])
 # The option 8 side illustration provides the axle and BB registration points.
-ref=photo('part-0-16.jpg');rgba=np.asarray(ref).astype(float)
-blue=(rgba[:,:,2]-rgba[:,:,0]>32)&(rgba[:,:,2]-rgba[:,:,1]>16)
-blue=morphology.remove_small_holes(blue,max_size=3500)
-# Protect the two open triangles when closing small holes (logos and axle openings).
-blue[475:]=False
+ref=photo('part-0-16.jpg')
 u=np.arange(18,680,1.6);v=np.arange(86,477,1.6);z=np.arange(-84,85,2.0,dtype='f')
 U,V=np.meshgrid(u,v);scale=984/614
-def sample(a):return a[np.rint(V).astype(int),np.rint(U).astype(int)]
-def region(pts):return sample(blue & poly(ref.size,pts))
-def bodyfield(mask,width,center=0,edge=.95):
- d,w=profile(mask,1.6*scale,width,edge)
- return np.minimum(d[:,:,None],w[:,:,None]-np.abs(z-np.asarray(center)[...,None]))
+
+def panel_section(depth_fraction, width_fraction, corner):
+ """Rounded intersections of three planes: face, edge and diagonal shoulder.
+ Fractions are in local section coordinates so the bevel tapers with the tube.
+ """
+ face=np.maximum(depth_fraction,width_fraction)
+ shoulder=(depth_fraction+width_fraction+corner)*.5
+ radius=.065
+ separation=np.maximum(radius-np.abs(face-shoulder),0)
+ return np.maximum(face,shoulder)+separation**2/(4*radius)
+
+def tube(stations, corner):
+ """Sweep a fair oval along the elevation. Each station gives image x/y,
+ lateral offset (mm), outline half-depth (pixels), and half-width (mm).
+ Fit the centerline independently of the taper so straight runs stay straight.
+ """
+ stations=np.asarray(stations,dtype=float)
+ arc=np.r_[0,np.cumsum(np.linalg.norm(np.diff(stations[:,:2],axis=0),axis=1))]
+ center=CubicSpline(arc,stations[:,:2],bc_type="natural")
+ section=PchipInterpolator(arc,stations[:,2:])
+ samples=np.linspace(0,arc[-1],int(np.ceil(arc[-1]*2))+1)
+ _,idx=cKDTree(center(samples)).query(np.stack((U,V),axis=-1))
+ t=samples[idx]
+ tangent=center(t,1)
+ delta=np.stack((U,V),axis=-1)-center(t)
+ t=np.clip(t+(delta*tangent).sum(axis=2)/(tangent*tangent).sum(axis=2),0,arc[-1])
+ axis=center(t)
+ offset,depth,width=np.moveaxis(section(t),-1,0)
+ radial=((U-axis[:,:,0])**2+(V-axis[:,:,1])**2)/depth**2
+ section_distance=panel_section(np.sqrt(radial)[:,:,None],abs((z-offset[:,:,None])/width[:,:,None]),corner)
+ return ((1-section_distance)*np.minimum(depth*scale,width)[:,:,None]).astype("f")
+
 def blend(a,b,k):
  h=np.maximum(k-np.abs(a-b),0)/k
  return np.maximum(a,b)+k*.25*h*h
-main=region([(180,120),(563,88),(583,179),(529,198),(336,447),(312,470),(254,463),(249,425),(263,415),(264,380),(241,287),(205,248),(195,225)])
-# Width includes the asymmetric depth visible in the manufacturer's oblique views.
-head=np.exp(-((U-541)/51)**2-((V-154)/68)**2)
-bb=np.exp(-((U-291)/65)**2-((V-437)/49)**2)
-down=np.exp(-((U-296-(446-V)*.86)/35)**2)
-width=17+13*head+23*bb+13*down
-field=bodyfield(main,width,edge=.99)
-stays=region([(24,391),(207,228),(232,247),(250,287),(265,371),(271,411),(307,429),(304,467),(25,416)])
-# The stays splay from a continuous seat cluster and BB shell to the axle faces.
-seat=np.clip((390-V)/110,0,1)
-travel=np.clip((U-42)/(248-48*seat),0,1)
-offset=68-(53+8*seat)*(travel**1.55)
-stay_width=8.3+4*np.clip((U-140)/150,0,1)
-for sign in [-1,1]:field=blend(field,bodyfield(stays,stay_width,sign*offset,.87),5.0)
+
+# Stations are registered to the Vortex side elevation. Continuous sections
+# prevent image pixel boundaries from becoming ridges in the clearcoat.
+# Register the supplied side photo by its axle centers (721,928) and
+# (1377,930). Retain the size-M headset, seatpost and crank interfaces.
+top=tube([(202,138,0,5.1,16),(306,130.8,0,5.4,17.8),
+          (424,122.8,0,6.8,19.4),(485,119.2,0,9.4,21),(527,114,0,11,23)],.31)
+seat=tube([(202,142,0,17.8,15.7),(213,207,0,16.6,16.2),
+           (221,240,0,15.7,17.5),(249,292,0,12.7,18.8),
+           (271,345,0,14.7,24.5),(282,391,0,18,31),(293,444,0,20,38)],.37)
+# Side-view depth and front-view width are independent: a deep panel in
+# profile, with a pronounced waist between the upper and lower bearing seats.
+levels=[99,109,124,147,170,188,202]
+def at_height(values):
+ return PchipInterpolator(levels,values)(np.clip(V,levels[0],levels[-1]))
+rear_edge=at_height([512,496,489,495,501,504,515])
+front_edge=at_height([550,558,562,568,574,580,583])
+mid=(front_edge+rear_edge)/2
+depth=(front_edge-rear_edge)*.5
+width=at_height([25,26.5,23,18.8,19.4,23.2,25.2])
+head=(1-panel_section(abs((U-mid)/depth)[:,:,None],abs(z)/width[:,:,None],.28))*width[:,:,None]
+parting=(194.0-.19*(U-550)-V)*scale
+head=np.minimum(head,parting[:,:,None])
+head_cap=(V-105+.17*(U-532))*scale
+head=np.minimum(head,head_cap[:,:,None])
+down=tube([(293,444,0,17,37),(341,386,0,19.5,32),(428,282,0,20,27),
+           (505,192,0,20.4,25),(534,177,0,18,24)],.31)
+field=blend(blend(top,seat,5.8),head,8)
+field=blend(field,down,9)
+for sign in [-1,1]:
+ upper=tube([(42,401,68*sign,7.5,8.2),(99,347,59*sign,6.7,8.1),
+             (167,284,39*sign,7.3,9),(215,239,14*sign,8.4,11)],.37)
+ lower=tube([(42,401,68*sign,7.7,8),(114,412,61*sign,7,9.8),
+             (218,431,46*sign,10.6,13),(291,444,23*sign,16,16)],.33)
+ field=blend(field,blend(upper,lower,6),10)
+def tire_clearance(axle_x):
+ x=(U-293.5)*scale
+ y=266+(446-V)*scale
+ radial=np.hypot(x-axle_x,y-340)-325
+ return np.hypot(radial[:,:,None],z)-20.5
+# A smoothly blended relief follows the tire through the dropped stay junction.
+field=-blend(-field,-tire_clearance(-403),3.5)
+# Trim the head bearing seats and seatpost collar to their mating planes.
+
+seat_cap=(V-134+.045*(U-201))*scale
+field=np.where((U<225)[:,:,None],np.minimum(field,seat_cap[:,:,None]),field)
+
 def frameworld(vertices):
  row,col,zz=vertices.T
  return np.column_stack(((u[0]+col*1.6-293.5)*scale,266+(446-v[0]-row*1.6)*scale,z[0]+zz*2))
@@ -106,19 +164,25 @@ frame=mesh_volume(field,frameworld,frame_mat,'Vortex monocoque',frameuv,42000)
 # The far side carries its own correctly oriented down-tube mark.
 reverse_paint=Image.new('RGB',ref.size,(35,67,168));back=logo.rotate(180);reverse_paint.paste(back,(346,192),back)
 back_mat=mat('Cobalt reverse',[255]*3,.44,.24,reverse_paint)
-far=frame.triangles_center[:,2]<0
-if np.any(far):
- m=frame.submesh([far],append=True);m.visual=trimesh.visual.TextureVisuals(uv=frameuv(m.vertices),material=back_mat)
- frame.update_faces(~far);frame.remove_unreferenced_vertices();scene.add_geometry(m,node_name='Reverse frame surface')
-fork=region([(531,195),(579,181),(675,409),(637,416)])
-fork_y=np.clip((V-184)/216,0,1)
-spread=13+38*(1-np.exp(-fork_y*6.1))
-half=11+7*(1-fork_y)**2
-forkfield=blend(bodyfield(fork,half,spread,.96),bodyfield(fork,half,-spread,.96),5)
-# A single crown flows into the two blades, leaving clearance over the tire.
-crown=bodyfield(fork,25+4*(1-fork_y),0,.88)
-crown=np.minimum(crown,((217-V)*scale)[:,:,None])
-forkfield=blend(forkfield,crown,7)
+# Cut at the symmetry plane before assigning paint. A long triangle can span
+# both flanks of a flat panel; centroid-based assignment tears the wordmark.
+scene.delete_geometry("Vortex monocoque")
+for side,material,name in [(1,frame_mat,"Vortex monocoque"),(-1,back_mat,"Reverse frame surface")]:
+ vertices,faces,_=trimesh.intersections.slice_faces_plane(frame.vertices,frame.faces,[0,0,side],[0,0,0])
+ flank=trimesh.Trimesh(vertices=vertices,faces=faces,process=True)
+ flank.visual=trimesh.visual.TextureVisuals(uv=frameuv(flank.vertices),material=material)
+ scene.add_geometry(flank,node_name=name,geom_name=name)
+# Two continuous blades taper into the axle bosses and share one crown.
+def blade(side):
+ return tube([(553,189,side*14,17.8,15.4),(561,209,side*24,17.8,12),
+              (573,233,side*33,16.8,9.5),(593,274,side*37.5,16,8.8),
+              (625,346,side*44,13.8,8.2),(657,401,side*51,8.2,8.4)],.37)
+forkfield=blend(blade(1),blade(-1),8)
+# Rounded arch in the frontal photo, with a planar headset/fork parting line.
+crown=tube([(550,189,0,17,24),(558,201,0,16.5,28),(563,210,0,15,28)],.32)
+forkfield=blend(forkfield,crown,6)
+forkfield=np.minimum(forkfield,-parting[:,:,None]-1.15)
+forkfield=-blend(-forkfield,-tire_clearance(581),3.5)
 # Use only the neutral VRT lettering from the reference.
 region_rgb=np.asarray(ref)[275:362,589:647,:3].astype(float)
 opacity=np.clip((np.min(region_rgb,axis=2)-45)*3,0,255)
@@ -150,7 +214,7 @@ paddle=obj&poly(control.size,[(577,411),(581,416),(498,639),(488,658),(441,622),
 covers=obj&poly(control.size,[(627,143),(634,149),(588,255),(554,274),(493,286),(511,261)])
 for side in [-1,1]:
  for name,mask,width,offset,rough,met in [('Hood',hood,lambda x,y:17+4*np.exp(-((x-480)/160)**2),0,.68,.03),('Lever',blade,lambda x,y:4+3.1*np.clip((550-y)/320,0,1),1.5,.32,.34),('Shift paddle',paddle,3,-4,.5,.09),('Pivot cover',covers,10,0,.37,.18)]:
-  component(control,mask,.185,width,(510,874,side*(190+offset)),side,name+str(side),rough,met)
+  component(control,mask,.185,width,(505,890,side*(190+offset)),side,name+str(side),rough,met)
 # Photo silhouettes preserve the Paceline swept spokes and staggered rounded vents.
 def disc_mesh(im,mask,x,y,z,r,name):
  ys,xs=np.where(mask);cx=(xs.max()+xs.min())/2;cy=(ys.max()+ys.min())/2

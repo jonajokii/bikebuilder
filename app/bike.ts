@@ -1,3 +1,5 @@
+import {addSaddle} from "./saddle";
+import {addCockpitDetails} from "./cockpit";
 import {buildDrivetrain} from "./drivetrain";
 import * as T from "three";
 import {mergeGeometries} from "three/examples/jsm/utils/BufferGeometryUtils.js";
@@ -5,7 +7,7 @@ import {mergeGeometries} from "three/examples/jsm/utils/BufferGeometryUtils.js";
 type Point = [number,number,number];
 const tau = 2*Math.PI;
 const v = (p:Point)=>new T.Vector3(...p);
-export function buildBike(redraw:()=>void){
+export function buildBike(redraw:()=>void, frame:T.Object3D){
   const bike=new T.Group();
   const batch=new Map<T.Material,T.BufferGeometry[]>();
   const mat=(color:string,metalness=.4,roughness=.33)=>new T.MeshStandardMaterial({color,metalness,roughness});
@@ -26,22 +28,6 @@ export function buildBike(redraw:()=>void){
   }
   function blob(p:Point,s:Point,m:T.Material){
     add(new T.SphereGeometry(1,32,20).scale(...s).translate(...p),m);
-  }
-  // Each station describes an elliptical cross section in millimetres.
-  type Station=[number,number,number,number,number];
-  function loft(st:Station[],m:T.Material){
-    const verts:number[]=[], idx:number[]=[], n=32;
-    st.forEach(([x,y,z,r,w],i)=>{
-      const a=st[Math.max(0,i-1)],b=st[Math.min(st.length-1,i+1)];
-      const angle=Math.atan2(b[1]-a[1],b[0]-a[0]);
-      for(let k=0;k<n;k++){
-        const q=tau*k/n;
-        verts.push(x-r*Math.sin(angle)*Math.cos(q),y+r*Math.cos(angle)*Math.cos(q),z+w*Math.sin(q));
-        if(i){const j=i*n+k,h=i*n+(k+1)%n;idx.push(j-n,h-n,j,h-n,h,j);}
-      }
-    });
-    for(let k=1;k<n-1;k++){const j=(st.length-1)*n;idx.push(0,k+1,k,j,j+k,j+k+1);}
-    const g=new T.BufferGeometry();g.setAttribute("position",new T.Float32BufferAttribute(verts,3));g.setIndex(idx);g.computeVertexNormals();add(g,m);
   }
   function hoop(x:number,y:number,z:number,r:number,t:number,m:T.Material){
     add(new T.TorusGeometry(r,t,10,144).translate(x,y,z),m);
@@ -136,8 +122,6 @@ export function buildBike(redraw:()=>void){
     curve([ferrule,[hose[0]+3,hose[1]+9,hose[2]],[port[0]-11,port[1]+5,port[2]],port],2,rubber);
   }
   wheel(rear,true);wheel(front,false);
-  const scale=984/614;
-  const fx=(u:number)=>(u-293.5)*scale,fy=(v:number)=>266+(446-v)*scale;
   for(const side of [-1,1]){
     rod([front,340,side*54],[front,340,side*63],6.4,dark);
     rod([front,340,side*63],[front,340,side*63.7],3,black);
@@ -152,21 +136,15 @@ export function buildBike(redraw:()=>void){
     const seat=x<0,dx=seat?1:-.76,dy=seat?.26:.65;
     rod([x-dx*4,y-dy*4,0],[x+dx*3,y+dy*3,0],3.6,dark);
   }
-  loft([[fx(200),fy(140),0,18,12],[-181,877,0,17,13]],carbon);
-  blob([-181,879,0],[19,10,21],dark);
-  for(const s of [-1,1]){
-    curve([[-230,902,s*31],[-212,892,s*23],[-181,882,s*19],[-151,884,s*16],[-121,898,s*15]],3,alloy);
-  }
-  loft([[-263,907,0,4,15],[-246,910,0,10,58],[-210,909,0,12,70],[-169,904,0,10,42],[-122,900,0,8,21],[-62,902,0,6,13],[-58,902,0,2,5]],black);
-  loft([[391,809,0,25,22],[384,831,0,20,20],[505,839,0,15,21]],carbon);
+  addSaddle(add,frame);
+  addCockpitDetails(add,frame);
   function curve(points:Point[],r:number,m:T.Material){
     add(new T.TubeGeometry(new T.CatmullRomCurve3(points.map(v)),48,r,12,false),m);
   }
   for(const s of [-1,1]){
-    curve([[501,837,0],[508,839,s*98],[528,836,s*173],[552,823,s*190],[573,789,s*194],[567,750,s*197],[538,728,s*201],[492,725,s*204]],13,rubber);
     // The inboard Bonus Button and pivot hardware sit proud of the rubber cover.
-    blob([607,848,s*171],[5.1,3.4,1.4],black);
-    rod([625,844,s*195],[625,844,s*198],3.1,dark);
+    blob([602,864,s*171],[5.1,3.4,1.4],black);
+    rod([620,860,s*195],[620,860,s*198],3.1,dark);
   }
   function gear(x:number,y:number,z:number,teeth:number,m:T.Material){
     const radius=teeth*12.7/tau;const shape=new T.Shape();
