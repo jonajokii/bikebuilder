@@ -44,9 +44,9 @@ export function addSaddle(add:Add, frame:T.Object3D){
   frame.traverse(o=>{if(o instanceof T.Mesh && o.material.name.startsWith("Cobalt"))cluster.push(o);});
   const ray=new T.Raycaster();
   const lip=(extra:number,height:number)=>perimeter(t=>{
-    const p=blade(766,t,extra);
+    const p=blade(780,t,extra);
     ray.set(new T.Vector3(p.x,800,p.z),new T.Vector3(0,-1,0));
-    const hit=ray.intersectObjects(cluster,false)[0];p.y=(hit?.point.y??766)+height;
+    const hit=ray.intersectObjects(cluster,false)[0];p.y=(hit?.point.y??780)+height;
     return p;
   });
   add(skin([lip(1.35,-.45),lip(1.35,.25),lip(.8,.55),lip(-.12,.32)]),seal);

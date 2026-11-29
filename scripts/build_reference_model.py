@@ -108,9 +108,21 @@ def blend(a,b,k):
 # prevent image pixel boundaries from becoming ridges in the clearcoat.
 # Register the supplied side photo by its axle centers (721,928) and
 # (1377,930). Retain the size-M headset, seatpost and crank interfaces.
-top=tube([(202,138,0,5.1,16),(306,130.8,0,5.4,17.8),
-          (424,122.8,0,6.8,19.4),(485,119.2,0,9.4,21),(527,114,0,11,23)],.31)
-seat=tube([(202,142,0,17.8,15.7),(213,207,0,16.6,16.2),
+# Convert observed points on the 2048 x 1536 drive-side photograph into
+# the side-elevation coordinates used by the mesh. The tiny roll is set by
+# the rear and front axle centers; offsets below are transverse millimetres.
+def photo_station(px,py,lateral,half_depth,half_width):
+ dx,dy=px-721,py-928
+ gain=984/(656**2+2**2)
+ x=-403+gain*(656*dx+2*dy)
+ y=340+gain*(2*dx-656*dy)
+ return (293.5+x/scale,446-(y-266)/scale,lateral,half_depth*1.5/scale,half_width)
+
+top=tube([photo_station(*row) for row in [
+ (893,639.5,0,5.3,16),(965,635.4,0,4.4,17.4),(1050,630,0,5.0,18.2),
+ (1150,625.6,0,6.2,19.7),(1185,624.3,0,7.3,20.5),(1233,617,0,10.2,23)
+]],.31)
+seat=tube([(200,129,0,17.8,15.7),(213,207,0,16.6,16.2),
            (221,240,0,15.7,17.5),(249,292,0,12.7,18.8),
            (271,345,0,14.7,24.5),(282,391,0,18,31),(293,444,0,20,38)],.37)
 # Side-view depth and front-view width are independent: a deep panel in
@@ -118,20 +130,25 @@ seat=tube([(202,142,0,17.8,15.7),(213,207,0,16.6,16.2),
 levels=[99,109,124,147,170,188,202]
 def at_height(values):
  return PchipInterpolator(levels,values)(np.clip(V,levels[0],levels[-1]))
-rear_edge=at_height([512,496,489,495,501,504,515])
-front_edge=at_height([550,558,562,568,574,580,583])
+rear_edge=at_height([521,507,494,495,501,503,515])
+front_edge=at_height([547,555,560,565,573,580,583])
 mid=(front_edge+rear_edge)/2
 depth=(front_edge-rear_edge)*.5
 width=at_height([25,26.5,23,18.8,19.4,23.2,25.2])
 head=(1-panel_section(abs((U-mid)/depth)[:,:,None],abs(z)/width[:,:,None],.28))*width[:,:,None]
-parting=(194.0-.19*(U-550)-V)*scale
+parting=(np.minimum(194.6,192.7-.29*(U-550))-V)*scale
 head=np.minimum(head,parting[:,:,None])
-head_cap=(V-105+.17*(U-532))*scale
+# The photographed top edge rises continuously into the headset seat.
+upper_outline=np.array([photo_station(x,y,0,0,0)[:2] for x,y in
+ [(1150,619),(1180,617),(1198,615.5),(1214,613.2),(1225,610),(1257,600),(1270,610)]])
+upper_u,upper_v=upper_outline.T
+head_cap=(V-PchipInterpolator(upper_u,upper_v)(np.clip(U,upper_u[0],upper_u[-1])))*scale
 head=np.minimum(head,head_cap[:,:,None])
 down=tube([(293,444,0,17,37),(341,386,0,19.5,32),(428,282,0,20,27),
            (505,192,0,20.4,25),(534,177,0,18,24)],.31)
 field=blend(blend(top,seat,5.8),head,8)
 field=blend(field,down,9)
+field=np.where((U>upper_u[0])[:,:,None],np.minimum(field,head_cap[:,:,None]),field)
 for sign in [-1,1]:
  upper=tube([(42,401,68*sign,7.5,8.2),(99,347,59*sign,6.7,8.1),
              (167,284,39*sign,7.3,9),(215,239,14*sign,8.4,11)],.37)
@@ -147,7 +164,7 @@ def tire_clearance(axle_x):
 field=-blend(-field,-tire_clearance(-403),3.5)
 # Trim the head bearing seats and seatpost collar to their mating planes.
 
-seat_cap=(V-134+.045*(U-201))*scale
+seat_cap=(V-125+.045*(U-201))*scale
 field=np.where((U<225)[:,:,None],np.minimum(field,seat_cap[:,:,None]),field)
 
 def frameworld(vertices):
@@ -174,9 +191,14 @@ for side,material,name in [(1,frame_mat,"Vortex monocoque"),(-1,back_mat,"Revers
  scene.add_geometry(flank,node_name=name,geom_name=name)
 # Two continuous blades taper into the axle bosses and share one crown.
 def blade(side):
- return tube([(553,189,side*14,17.8,15.4),(561,209,side*24,17.8,12),
-              (573,233,side*33,16.8,9.5),(593,274,side*37.5,16,8.8),
-              (625,346,side*44,13.8,8.2),(657,401,side*51,8.2,8.4)],.37)
+ # Trace the loaded near blade; the far blade is partly visible behind it.
+ return tube([photo_station(*row) for row in [
+  (1271,704,side*14,18.4,15.4),(1283,728,side*25,21.0,12),
+  (1301,767,side*33,20.0,9.5),(1315,799,side*38,18.9,8.8),
+  (1342,861,side*45,16.7,8.2),(1372,920,side*50,13.6,8.4),
+  (1377,930,side*51,8.3,8.4)
+ ]],.37)
+
 forkfield=blend(blade(1),blade(-1),8)
 # Rounded arch in the frontal photo, with a planar headset/fork parting line.
 crown=tube([(550,189,0,17,24),(558,201,0,16.5,28),(563,210,0,15,28)],.32)
